@@ -1,7 +1,7 @@
 name: 아파트아이
-version: "1.0.0"
+version: "1.1.0"
 slug: apartment
-description: 월별 관리비 비교와 방문차량 일정을 로컬에 저장합니다.
+description: 월별 관리비 비교, 방문차량 일괄 예약과 선택 취소
 arch: [amd64, aarch64]
 startup: application
 boot: auto
