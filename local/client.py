@@ -13,16 +13,19 @@ class Client:
   self.key=''
  def clear(self):
   self.key='';self.login_data={};self.file.unlink(missing_ok=True)
- def call(self,path,body=None):
+ def call(self,path,body=None,method=None):
   if time.time()<self.cool:raise Issue('요청 제한 중 · 한 시간 뒤 확인하세요')
   time.sleep(max(0,self.last+5-time.monotonic()))
   self.last=time.monotonic()
-  headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'HA-Apartment-Local/1.0'}
+  headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'HA-Apartment-Local/1.1'}
   if self.key:headers['mbl-token']=self.key
-  req=urllib.request.Request('https://api-main.apti.co.kr'+path,data=None if body is None else json.dumps(body).encode(),headers=headers)
+  parking=path.startswith('/api/parking/')
+  host='https://api-car.apti.co.kr' if parking else 'https://api-main.apti.co.kr'
+  if parking and not self.key:raise Issue("아파트아이 재로그인이 필요합니다")
+  req=urllib.request.Request(host+path,method=method,data=None if body is None else json.dumps(body).encode(),headers=headers)
   try:
    with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
-    data=json.loads(res.read(2000000))
+    raw=res.read(2000000);data=json.loads(raw) if raw else {}
   except urllib.error.HTTPError as e:
    if e.code in (401,403):
     self.key='';raise Issue('인증 만료 또는 접근 거부 · 재로그인을 확인하세요')
@@ -58,13 +61,32 @@ class Client:
   return dict(month=m,total=h['monthFee'],items=items)
  def parking(self,month):
   data=self.call('/api/parking/v2/visit?basedMonth='+month)
-  if not isinstance(data,dict) or 'carListResDtoList' not in data:raise Issue('방문차량 조회 결과를 확인할 수 없습니다')
-  visits=[dict(car=str(i.get('carNoInformation','')),date=str(i.get('visitDate','')),kind=str(i.get('visitType',''))) for i in data['carListResDtoList'] if isinstance(i,dict)]
+  if not isinstance(data,dict):raise Issue("예약 목록 형식 미확인")
+  rows=next((data[k] for k in ('reservationVisitCarList','visitCarList','carListResDtoList') if isinstance(data.get(k),list)),None)
+  if rows is None:raise Issue("예약 목록을 확인할 수 없습니다")
+  visits=[]
+  for row in rows:
+   if not isinstance(row,dict):raise Issue("예약 항목 형식 미확인")
+   car=''.join(str(row.get('carNoInformation') or '').split())
+   digits=re.sub('[^0-9]','',str(row.get('visitDate') or ''))[:8]
+   date=digits[:4]+'-'+digits[4:6]+'-'+digits[6:] if len(digits)==8 else ''
+   rid=str(row.get('reservationVisitCarId') or row.get('visitCarId') or '')
+   kind=str(row.get('visitType') or '')
+   used=any(row.get(k) for k in ('carInDate','carOutDate','entryAt','exitAt','inDate','outDate'))
+   if row.get('cancelYn')=='Y' or row.get('cancelDate') or row.get('cancelled') is True:continue
+   if kind=='O':continue
+   if not car or not date:raise Issue("예약 차량 또는 날짜 미확인 · 전송 중단")
+   visits.append(dict(car=car,date=date,kind=kind,id=rid,canCancel=bool(not used and re.fullmatch('[a-zA-Z0-9_-]{1,128}',rid))))
   mins=data.get('remainTime')
   rem='%d시간 %02d분'%divmod(int(mins),60) if str(mins).isdigit() else ''
   return visits,rem
+ def reserve(self,v):
+  return self.call('/api/parking/visit/reservation',{'carNoInformation':v['car'],'visitDate':v['date'].replace('-',''),'visitPhoneNo':v['phone']},method='POST')
+ def cancel(self,rid):
+  if not re.fullmatch('[a-zA-Z0-9_-]{1,128}',rid):raise Issue('예약번호 오류')
+  return self.call('/api/parking/visit/reservation/'+rid,method='PUT')
  def favorites(self):
   data=self.call('/api/parking/v2/favorites',{})
   if not isinstance(data,list):raise Issue('즐겨찾기 형식 미확인')
-  return [dict(name=i.get('visitorName') or i.get('name') or '',car=i.get('carNoInformation') or i.get('carNo') or i.get('carNumber') or '',phone=i.get('phoneNumber') or i.get('mobileNo') or i.get('phone') or '') for i in data if isinstance(i,dict)]
+  return [dict(name=i.get('visitorName') or i.get('name') or '',car=i.get('carNoInformation') or i.get('carNo') or i.get('carNumber') or '',phone=i.get('visitPhoneNo') or i.get('phoneNumber') or i.get('mobileNo') or i.get('phone') or '') for i in data if isinstance(i,dict)]
 
