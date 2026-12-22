@@ -22,7 +22,7 @@ public class Main extends Activity {
   super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
   ScrollView scroll=new ScrollView(this);box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
   box.setPadding(42,96,42,120);scroll.addView(box);setContentView(scroll);
-  label("아파트 테스트  /  0.2",25);
+  label("아파트 테스트  /  0.3",25);
   label("아파트아이에 먼저 로그인하세요. 3분 동안 공식 앱의 화면 문구를 읽습니다. 두 칸을 비우면 조회만 합니다. 입력하면 빈 예약 양식에 한 번 채웁니다. 날짜 선택과 제출은 직접 하세요.",16);
   button("접근성 설정 열기",v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
   EditText car=input("차량번호 (선택)"),phone=input("휴대폰 번호 (선택)");
