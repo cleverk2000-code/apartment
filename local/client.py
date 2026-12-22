@@ -4,12 +4,40 @@ from pathlib import Path
 class Issue(Exception):pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args,**kw):return None
+def fields(row,names):
+ if not isinstance(row,dict):return {}
+ return {k:row[k] for k in names.split() if isinstance(row.get(k),(str,int,float,bool))}
+
+def records(rows,names):
+ return [fields(r,names) for r in rows if isinstance(r,dict)] if isinstance(rows,list) else []
+
+def fee_info(h,d):
+ meta=fields(h,'bfMonthFee bfDueFee autoTransferYN area')
+ meta.update(fields(d,'paymentCompleted'))
+ info=records(h.get('paymentInformation'),'endDate')
+ meta['due']=info[0].get('endDate') if info else None
+ meta['energy']=fields(h.get('energyCondition'),'myFee avgFee compAvg')
+ discount=d.get('discount') or {}
+ meta.update(fields(discount,'discountFee'))
+ meta['discounts']=[]
+ for k in ['maintenance','energy']:
+  for row in discount.get(k) or []:
+   if isinstance(row,dict):
+    meta['discounts'].append(dict(fields(row,'title amt'),parts=records(row.get('data'),'title amt')))
+ meta['usage']=[dict(fields(r,'itemName usage unit increase fee itemNo'),parts=records(r.get('list'),'title itemName name usage unit fee amt')) for r in d['detail'] if isinstance(r,dict)]
+ return meta
+
+def parking_info(data):
+ info=fields(data,'parkedTime remainTime expectedParkingFee basedMinutes basedMinutesFare serviceYn isReservation isReservable')
+ info.update(fields(data.get('exceptions'),'exHolidayUseYn exSatUseYn exSunUseYn'))
+ return info
+
 class Client:
  def __init__(self,root):
   self.file=root/'account.json'
   self.login_data=json.loads(self.file.read_text()) if self.file.exists() else {}
   self.last=0
-  self.cool=0
+  self.cool=0;self.policy={}
   self.key=''
  def clear(self):
   self.key='';self.login_data={};self.file.unlink(missing_ok=True)
@@ -33,8 +61,9 @@ class Client:
     self.cool=time.time()+3600;raise Issue('서비스 요청 제한 · 1시간 중단')
    raise Issue('조회 중단 · HTTP '+str(e.code))
   except Exception:raise Issue('서버 연결 또는 응답 형식을 확인하세요')
-  if isinstance(data,dict) and (data.get('success') is False or data.get('status') in [401,403]):
+  if isinstance(data,dict) and (any(str(data.get(k)) in ('401','403','90001','90002','90005') for k in ('status','code')) or ('로그인' in str(data.get('message')) and any(t in str(data.get('message')) for t in ('만료','필요')))):
    self.key='';raise Issue('인증 또는 조회 실패 · 계정을 확인하세요')
+  if isinstance(data,dict) and data.get("success") is False:raise Issue("서버에서 요청을 처리하지 못했습니다")
   return data
  def login(self,x):
   saved=self.login_data
@@ -58,7 +87,7 @@ class Client:
   d=self.call('/v3/api/management-fee/history/'+ym)
   if not isinstance(d,dict) or not isinstance(d.get('detail'),list) or str(d.get('billYm',ym)).replace('-','')!=ym:raise Issue(m+' 상세 내역 미확인')
   items={str(i['itemName']):i['fee'] for i in d['detail'] if isinstance(i,dict) and i.get('itemName') and i.get('fee') is not None}
-  return dict(month=m,total=h['monthFee'],items=items)
+  return dict(month=m,total=h['monthFee'],items=items,meta=fee_info(h,d))
  def parking(self,month):
   data=self.call('/api/parking/v2/visit?basedMonth='+month)
   if not isinstance(data,dict):raise Issue("예약 목록 형식 미확인")
@@ -76,7 +105,12 @@ class Client:
    if row.get('cancelYn')=='Y' or row.get('cancelDate') or row.get('cancelled') is True:continue
    if kind=='O':continue
    if not car or not date:raise Issue("예약 차량 또는 날짜 미확인 · 전송 중단")
-   visits.append(dict(car=car,date=date,kind=kind,id=rid,canCancel=bool(not used and re.fullmatch('[a-zA-Z0-9_-]{1,128}',rid))))
+   detail=fields(row,'carInDate carOutDate parkedTimeLong parkedTime discountTime calcTime')
+   for field,aliases in [('carInDate',('entryAt','inDate','carEntryDate')),('carOutDate',('exitAt','outDate','carExitDate'))]:
+    if not detail.get(field):detail[field]=next((str(row[a]) for a in aliases if row.get(a)),None)
+   used=used or bool(detail.get('carInDate') or detail.get('carOutDate'))
+   visits.append(dict(car=car,date=date,kind=kind,id=rid,detail=detail,canCancel=bool(not used and re.fullmatch('[a-zA-Z0-9_-]{1,128}',rid))))
+  self.policy=parking_info(data)
   mins=data.get('remainTime')
   rem='%d시간 %02d분'%divmod(int(mins),60) if str(mins).isdigit() else ''
   return visits,rem
@@ -90,3 +124,48 @@ class Client:
   if not isinstance(data,list):raise Issue('즐겨찾기 형식 미확인')
   return [dict(name=i.get('visitorName') or i.get('name') or '',car=i.get('carNoInformation') or i.get('carNo') or i.get('carNumber') or '',phone=i.get('visitPhoneNo') or i.get('phoneNumber') or i.get('mobileNo') or i.get('phone') or '') for i in data if isinstance(i,dict)]
 
+ def verify(self):
+  res=self.call('/api/v2/user/check-token',method='POST')
+  if not isinstance(res,dict) or res.get('valid') is False or res.get('isValid') is False:
+   self.key='';raise Issue('로그인 확인 실패 · 재로그인 필요')
+  return '세션 확인 요청 정상 응답' if res else '빈 응답 · 유효성 미확인'
+
+ def collect(self,mode):
+  errors=[]
+  def get(label,path,method='GET',want=list):
+   try:
+    result=self.call(path,method=method)
+    if isinstance(result,want) and (want==list or result):return result
+   except Issue:
+    if not self.key or self.cool>time.time():raise
+   errors.append(label)
+   return None
+  out={}
+  if mode=='profile':
+   account={}
+   for path,method in [('/api/v2/user/information','POST'),('/v3/api/users/information','GET'),('/v3/api/users/information/detail','GET')]:
+    raw=get('계정 '+path.split('/')[2]+(' 상세' if path.endswith('detail') else ''),path,method,dict)
+    if not raw:continue
+    for part in [raw,raw.get('user'),raw.get('apartment'),raw.get('aptInfo')]:
+     account.update(fields(part,'userId code electronicBill aptName aptNm apartmentName complexName danjiName dong ho area userName name aptCode'))
+   if account:
+    for k in ('userId','name','userName','ho'):
+     if k in account:
+      v=str(account[k]);account[k]=v[:1]+'***'+(v[-1:] if len(v)>2 else '')
+    out['profile']=account
+  elif mode=='payments':
+   for code in ('001','002','003','004','005'):
+    rows=get('납부 '+code,'/v3/api/management-fee/payment/'+code)
+    if rows is not None:out['pay'+code]=records(rows,'billYm payDate amt stateName')
+   for key,suffix,keys in [('next','payment-next','myCash couponCnt nextBillYm'),('discount','auto-discount','honeyYn schBillYm'),('energy','energy','')]:
+    raw=get(suffix,'/api/v2/manage/'+suffix,want=dict)
+    if not raw:continue
+    if key=='energy':
+     energy=raw.get('energy')
+     if not isinstance(energy,dict):errors.append('에너지 상세');continue
+     out[key]={k:fields(energy.get(k),'fee use unit') for k in ('electric','water','heat','hotwater')}
+    else:out[key]=fields(raw,keys)
+  elif mode=='service':
+   data=get('주차 신청','/api/parking/v2/application/status','POST',dict)
+   if data:out['service']=fields(data,'isInOperationApt isApplied')
+  return out,errors
