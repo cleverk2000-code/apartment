@@ -6,7 +6,7 @@
 <main><header><div class=row><div class=logo><svg width="24" height="24" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M3 21V4l10-2v19M13 9h8v12M1 21h22M7 7h2M7 11h2M7 15h2M16 13h2M16 17h2"/></svg></div><h1>아파트아이</h1></div><div class=row><span class=badge id=connection></span><button onclick="login()">재로그인</button></div></header>
 <nav id=nav></nav><div id=status class=muted style="margin-bottom:13px"></div><button id=stop hidden onclick="act('stop')">다음 예약·취소부터 중지</button><div id=view></div></main><dialog id=modal></dialog><div id=toast role=status></div>
 <script>
-const $=id=>document.getElementById(id),e=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),won=n=>n==null?'—':n.toLocaleString('ko-KR')+'원',week='일월화수목금토',tabs=['관리비','방문차량','자동화','설정'];
+const $=id=>document.getElementById(id),e=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),won=n=>n==null?'—':n.toLocaleString('ko-KR')+'원',week='일월화수목금토',tabs=['관리비','방문차량','자동화','설정','상세 기록'];
 let d,page=0,month='',metric='',period=12,timer,shown='',carChoice='',pendingTimer;
 function toast(s){clearTimeout(timer);$('toast').textContent=s;timer=setTimeout(()=>$('toast').textContent='',3700)}
 async function load(){let r=await fetch('./state',{cache:'no-store'});if(!r.ok)throw Error('HA 연결 확인 필요');d=await r.json();$('connection').textContent=d.connected?'계정 연결됨':'HA 로컬 · 미연결';$('status').textContent=(d.busy?'진행 중 · ':'')+d.status;clearTimeout(pendingTimer);if(d.busy)pendingTimer=setTimeout(async()=>{await load();if(!d.busy)render()},3000)}
@@ -15,7 +15,7 @@ function go(n){page=n;render()}
 function popup(title,body){$('modal').innerHTML='<div class="stack"><div class="row spread"><h2>'+title+'</h2><button onclick="$(\'modal\').close()">닫기</button></div>'+body+'<span class=up id=err></span></div>';$('modal').showModal()}
 function login(){if(d.stored){if(confirm('저장된 아파트아이 휴대폰 계정으로 로그인할까요? 다른 기기에서 로그아웃될 수 있습니다.'))act('login')}else go(3)}
 function delta(a,b){if(a==null||b==null)return '<small>비교 자료 없음</small>';let v=a-b;return '<span class="'+(v>0?'up':'down')+'">'+(v>0?'+':'')+won(v)+'</span>'}
-function render(){$('stop').hidden=!d.busy;$('nav').innerHTML=tabs.map((t,i)=>'<button class="'+(page===i?'on':'')+'" onclick="go('+i+')">'+t+'</button>').join('');$('view').innerHTML=[fees,parking,rules,settings][page]();if(page==1||page==2){choose();preview()}if(d.pending&&shown!=JSON.stringify(d.pending)){shown=JSON.stringify(d.pending);terms()}}
+function render(){$('stop').hidden=!d.busy;$('nav').innerHTML=tabs.map((t,i)=>'<button class="'+(page===i?'on':'')+'" onclick="go('+i+')">'+t+'</button>').join('');$('view').innerHTML=[fees,parking,rules,settings,localReport][page]();if(page==1||page==2){choose();preview()}if(d.pending&&shown!=JSON.stringify(d.pending)){shown=JSON.stringify(d.pending);terms()}}
 function fees(){
 let ms=d.months.slice(-period),all=Object.keys(d.fees).sort(),m=month||all.at(-1)||d.today.slice(0,7),b=d.fees[m],prev=d.fees[d.months[d.months.indexOf(m)-1]],keys=[...new Set(all.flatMap(k=>Object.keys(d.fees[k].items)))],vs=ms.map(k=>metric?d.fees[k]?.items[metric]:d.fees[k]?.total),max=Math.max(1,...vs.map(x=>Math.abs(x||0))),items=Object.entries(b?.items||{}).sort((x,y)=>y[1]-x[1]);
 return `<div class=stack><div class=grid><section class="card hero"><small>${m.replace('-','년 ')}월 관리비</small><div class=big>${won(b?.total)}</div><small>${b&&prev?'전월 대비 '+(b.total>prev.total?'+':'')+won(b.total-prev.total):'전월 비교 자료 없음'}</small></section><section class="card stack"><div class="row spread"><h3>고지서 보관함</h3><span class=badge>${d.months.filter(k=>d.fees[k]).length} / 24개월</span></div><div class=row><button class=primary onclick="act('sync')">최근 조회</button><button onclick="act('history')">24개월 수집</button><button onclick="editBill()">직접 입력</button></div><small>자료가 없는 월은 0원으로 계산하지 않습니다.</small></section></div>
@@ -72,9 +72,9 @@ function toggleRows(q){let list=[...document.querySelectorAll(q)],v=list.some(n=
 function submitPlan(repeat){if(repeat&&$('exec').checked)return review('rule',{...person(),days:picked(),execute:true},[$('car').value+' · '+$('phone').value+' · '+picked().map(i=>week[i]).join(' / ')]);act(repeat?'rule':'plan',{...person(),days:picked(),start:$('from')?.value,end:$('to')?.value})}
 function del(group,key){if(confirm('로컬 항목을 지울까요? 실제 예약에는 영향을 주지 않습니다.'))act('remove',{group,key})}
 const notice='<div class=note>서버 반영을 확인한 건만 완료로 표시합니다. 계정 연결이 풀리면 중지합니다.</div>';
-function parking(){return `<div class=stack>${notice}<div class=grid>${form(false)}<div class=stack>${visitPanel()}
+function parking(){return `<div class=stack>${notice}<div class=grid>${form(false)}<div class=stack>${visitPanel()}${localVisits()}
 <div class=card><h2>즐겨찾기</h2>${Object.values(d.favorites).map(f=>`<div class="line row spread"><b>${e(f.name)} · ${e(f.car)}</b><button class=link onclick="del('favorites','${e(f.car)}')">삭제</button></div>`).join('')||'<p class=muted>등록한 차량이 없습니다.</p>'}</div>
-<div class=card><h2>대기열 · ${Object.values(d.queue).filter(r=>r.status==='대기').length}건</h2><div class=row><button onclick="toggleRows('.q')">대기 전체 선택</button><button onclick="sendQueue()">선택 일정 예약</button></div><div class=scroll>${Object.entries(d.queue).sort((a,b)=>a[1].date.localeCompare(b[1].date)).map(([k,r])=>`<div class=line>${r.status==='대기'?'<input type=checkbox class=q value="'+e(k)+'">':''}<b>${e(r.date)} · ${e(r.name)}</b><br><small>${e(r.car)} · ${r.status}</small>${r.status==='대기'?`<div class=row><button class=link onclick="if(confirm('공식 앱에서 예약을 마쳤나요?'))act('done',{key:'${k}'})">직접 예약 완료 표시</button><button class=link onclick="del('queue','${k}')">삭제</button></div>`:''}</div>`).join('')||'<p class=muted>추가한 일정이 없습니다.</p>'}</div></div></div></div></div>`}
+<div class=card><h2>대기열 · ${Object.values(d.queue).filter(r=>r.status==='대기').length}건</h2><div class=row><button onclick="toggleRows('.q')">대기 전체 선택</button><button onclick="sendQueue()">선택 일정 예약</button><button onclick="exportPlan()">선택 일정 CSV</button></div><div class=scroll>${Object.entries(d.queue).sort((a,b)=>a[1].date.localeCompare(b[1].date)).map(([k,r])=>`<div class=line>${r.status==='대기'?'<input type=checkbox class=q value="'+e(k)+'">':''}<b>${e(r.date)} · ${e(r.name)}</b><br><small>${e(r.car)} · ${r.status}</small>${r.status==='대기'?`<div class=row><button class=link onclick="if(confirm('공식 앱에서 예약을 마쳤나요?'))act('done',{key:'${k}'})">직접 예약 완료 표시</button><button class=link onclick="del('queue','${k}')">삭제</button></div>`:''}</div>`).join('')||'<p class=muted>추가한 일정이 없습니다.</p>'}</div></div></div></div></div>`}
 function rules(){return `<div class=stack>${notice}<div class=grid>${form(true)}<div class=card><h2>반복 일정</h2>${Object.entries(d.rules).map(([k,r])=>`<div class="line stack"><b>${e(r.name)} · ${e(r.car)}</b><div>${r.days.map(i=>week[i]).join(' · ')}요일 · ${r.execute?'서버 전송':'대기열만'}</div><div class=row><button onclick="act('toggle',{key:'${k}'})">${r.enabled?'일시 정지':'재개'}</button><button onclick="del('rules','${k}')">삭제</button></div></div>`).join('')||'<p class=muted>등록된 반복 일정이 없습니다.</p>'}</div></div></div>`}
 function terms(){popup('필수 동의 항목 변경',`<p>${d.pending.map(e).join('<br>')}</p><button onclick="act('change',{labels:d.pending,remember:false})">이번만 동의</button><button class=primary onclick="act('change',{labels:d.pending,remember:true})">앞으로도 자동 동의</button>`)}
 function settings(){return `<div class=grid><div class=stack><section class="card stack"><h2>계정 연결</h2><p class=note>네이버 간편 로그인은 아직 지원되지 않습니다. 네이버 비밀번호를 입력하지 마세요. 아파트아이 휴대폰 계정으로 연결하면 다른 기기에서 로그아웃될 수 있습니다.</p>
@@ -86,5 +86,75 @@ function settings(){return `<div class=grid><div class=stack><section class="car
 function connect(){if(!$('uid').value||!$('pw').value)return toast('계정 정보를 입력하세요');act('login',{id:$('uid').value.replace(/[- ]/g,''),pw:$('pw').value,remember:$('remember').checked});$('pw').value=''}
 function download(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff',d.csv],{type:'text/csv'}));a.download='apartment-fees.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 async function upload(){let f=$('file').files[0];if(f&&confirm('파일에 포함된 월의 기존 금액을 교체할까요?'))act('import',{csv:await f.text()})}
+
+const groupNames = {billing:"납부·할인", energy:"전기·수도·난방", parking:"방문주차 정책", profile:"단지 정보"};
+const official = '<a href="https://www.apti.co.kr/apti/" target="_blank" rel="noopener noreferrer">아파트아이 공식 서비스</a>';
+let reportMonth = '', visitMonth = '';
+function localReport(){
+ const m=reportMonth||d.today.slice(0,7), v=d.manual_reports?.[m]||{};
+ const choices=Object.entries(d.manual_schema).map(([g,f])=>{
+  const rows=Object.entries(f).map(([k,[name,type]])=>{
+   const a=v[g]?.[k], id=g+'-'+k;
+   if(type==='flag')return '<label>'+e(name)+'<select id="'+id+'"><option value="">미입력</option><option value="true" '+(a===true?'selected':'')+'>예</option><option value="false" '+(a===false?'selected':'')+'>아니오</option></select></label>';
+   const input=type==='month'||type==='date'?type:type==='money'||type==='count'||type==='amount'?'number':'text';
+   return '<label>'+e(name)+'<input id="'+id+'" type="'+input+'" value="'+e(a)+'"'+(type==='amount'?' step="any"':input==='number'?' step="1"':'')+' maxlength="60"></label>';
+  }).join('');
+  return '<section class="card stack"><h3>'+e(groupNames[g])+'</h3><div class=pair>'+rows+'</div></section>';
+ }).join('');
+ const my=v.energy?.own, avg=v.energy?.average;
+ const compare=my!=null&&avg!=null?'<p>단지 평균 대비 <b>'+e((my>=avg?'+':'')+won(my-avg))+'</b></p>':'';
+ return '<div class=stack><section class="card stack"><h2>상세 기록</h2><label>기록월<input aria-label="상세 기록월" type=month value="'+e(m)+'" onchange="reportMonth=this.value;render()"></label>'+compare+'<small>고지서나 공식 앱에서 확인한 값만 입력합니다. 미입력은 0원이 아닙니다.</small></section><div class=grid>'+choices+'</div><button class=primary onclick="saveLocalReport()">상세 기록 저장</button><small>납부, 계정, 민원·시설예약·전자투표는 '+official+'에서 직접 처리합니다.</small></div>';
+}
+function saveLocalReport(){
+ const value={};
+ for(const [g,f] of Object.entries(d.manual_schema)){
+  value[g]={};
+  for(const [k,[,type]] of Object.entries(f)){
+   const elm=$(g+'-'+k);
+   if(!elm.checkValidity())return elm.reportValidity();
+   const v=elm.value.trim();
+   if(v==='')continue;
+   value[g][k]=type==='flag'?v==='true':type==='money'||type==='count'||type==='amount'?Number(v):v;
+  }
+ }
+ act('manual-report',{month:reportMonth||d.today.slice(0,7),value});
+}
+function localVisits(){
+ const m=visitMonth||d.today.slice(0,7), rows=Object.entries(d.manual_visits||{}).filter(([,r])=>r.date.slice(0,7)===m).sort(([,a],[,b])=>a.date.localeCompare(b.date)||a.car.localeCompare(b.car));
+ const checked=rows.filter(([,r])=>r.status==='예약 확인'&&r.date>=d.today);
+ const parked=rows.filter(([,r])=>r.status==='입차').length;
+ const list=rows.map(([k,r])=>{
+  const can=r.status==='예약 확인'&&r.date>=d.today;
+  const timeline=[r.arrival?'입차 '+e(r.arrival.replace('T',' ')):'',r.exit?'출차 '+e(r.exit.replace('T',' ')):'',r.parked!=null?'주차 '+e(r.parked)+'분':'',r.discount!=null?'할인 '+e(r.discount)+'분':'',r.charged!=null?'정산 '+e(r.charged)+'분':''].filter(Boolean).join(' · ');
+  return '<div class=line><label class=row>'+(can?'<input type=checkbox class=localCancel value="'+e(k)+'">':'')+'<b>'+e(r.car)+'</b><span>'+e(r.date)+' · '+e(r.status)+'</span></label>'+(timeline?'<small>'+timeline+'</small>':'')+'</div>';
+ }).join('');
+ return '<section class="card stack"><h2>공식 앱에서 확인한 방문 기록</h2><label>기록월<input aria-label="방문 기록월" type=month value="'+e(m)+'" onchange="visitMonth=this.value;render()"></label><div class=row><button class=primary onclick="editLocalVisit()">방문 기록 추가·갱신</button><span class=badge>'+rows.length+'건 · 입차 기록 '+parked+'건</span></div><div class=scroll>'+ (list||'<div class=empty>선택한 달의 직접 입력 기록이 없습니다.</div>')+'</div>'+(checked.length?'<div class=row><button onclick="toggleRows(\'.localCancel\')">전체 선택 / 해제</button><button onclick="cancelChecklist()">선택 예약 취소 체크리스트</button></div>':'')+'<small>이 카드의 기록·취소 확인은 HA에만 저장되며 서버로 전송되지 않습니다.</small></section>';
+}
+function editLocalVisit(){
+ popup("방문 기록 입력",'<label>차량번호<input id=lv-car placeholder="12가3456"></label><label>방문일<input id=lv-date type=date value="'+e(d.today)+'"></label><label>공식 앱에서 확인한 상태<select id=lv-status>'+["예약 확인","입차","출차","취소 확인"].map(x=>'<option>'+x+'</option>').join('')+'</select></label><div class=pair><label>입차<input id=lv-arrival type=datetime-local></label><label>출차<input id=lv-exit type=datetime-local></label></div><div class=pair><label>주차시간 (분)<input id=lv-parked type=number min=0 step=1></label><label>할인시간 (분)<input id=lv-discount type=number min=0 step=1></label><label>정산시간 (분)<input id=lv-charged type=number min=0 step=1></label></div><button class=primary onclick="saveLocalVisit()">방문 기록 저장</button>');
+}
+function saveLocalVisit(){
+ const row={};
+ for(const k of ['car','date','status','arrival','exit','parked','discount','charged']){
+  const elm=$('lv-'+k);if(!elm.checkValidity())return elm.reportValidity();
+  if(elm.value!=='')row[k]=elm.type==='number'?Number(elm.value):elm.value;
+ }
+ visitMonth=row.date?.slice(0,7)||'';
+ act('manual-visit',{row});
+}
+function cancelChecklist(){
+ const keys=[...document.querySelectorAll('.localCancel:checked')].map(n=>n.value);
+ if(!keys.length||keys.length>31)return toast('취소할 예약 1~31건을 선택하세요.');
+ popup('공식 앱에서 직접 취소', '<p>아래 예약을 '+official+'에서 직접 취소하고 돌아오세요.</p><div class=scroll>'+keys.map(k=>'<div class=line>'+e(k.replace('@',' · '))+'</div>').join('')+'</div><button class=primary id=confirmedCancel>공식 앱에서 취소를 마쳤습니다</button>');
+ $('confirmedCancel').onclick=()=>act('manual-cancel',{keys,confirmed:true});
+}
+function exportPlan(){
+ const keys=[...document.querySelectorAll('.q:checked')].map(n=>n.value);
+ if(!keys.length)return toast('대기 일정을 선택하세요.');
+ const list=keys.map(k=>d.queue[k]).filter(Boolean).sort((a,b)=>a.date.localeCompare(b.date));
+ const href=URL.createObjectURL(new Blob(['\ufeff방문일,차량번호\n'+list.map(r=>r.date+','+r.car).join('\n')+'\n'],{type:'text/csv;charset=utf-8'}));
+ const a=document.createElement('a');a.href=href;a.download='방문차량-예약-체크리스트.csv';a.click();setTimeout(()=>URL.revokeObjectURL(href),1000);
+}
+
 load().then(render).catch(()=>toast('HA 연결을 확인하세요'))
 </script></html>

@@ -1,6 +1,7 @@
 import calendar, datetime as dt, json, os, re, threading, time, secrets, tempfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from manual import SCHEMA, apply as apply_manual
 DEFAULT=["개인정보 수집 및 이용 동의","개인정보 제3자 제공 동의"]
 root=Path(os.getenv("APPDATA","/data"))
 root.mkdir(exist_ok=True)
@@ -13,7 +14,7 @@ tz=dt.timezone(dt.timedelta(hours=9))
 def now():return dt.datetime.now(tz)
 def today():return now().date()
 def initial():
- return dict(fees={},favorites={},rules={},queue={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90)
+ return dict(fees={},favorites={},rules={},queue={},manual_reports={},manual_visits={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90)
 db=initial()
 if path.exists():db.update(json.loads(path.read_text()))
 def save():
@@ -22,7 +23,7 @@ def save():
    json.dump(db,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
   os.replace(f.name,path)
 def state():
- with lock:return dict(db,busy=gate.locked(),connected=bool(client.key),stored=bool(client.login_data),months=months(),csv=csvdata(),today=str(today()),token=token)
+ with lock:return dict(db,manual_schema=SCHEMA,busy=gate.locked(),connected=bool(client.key),stored=bool(client.login_data),months=months(),csv=csvdata(),today=str(today()),token=token)
 def check(ok,msg="입력 내용을 확인해 주세요"):
  if not ok:raise ValueError(msg)
 def vehicle(v):
@@ -228,6 +229,8 @@ def act(x):
   if a=='stop':
    halt.set();return
   check(not gate.locked(),'동기화가 진행 중입니다')
+  if a in ('manual-report','manual-visit','manual-cancel'):
+   db['status']=apply_manual(db,a,x,today());save();return
   if a in ('book','send','cancel'):
    launch_batch(a,prepare(a,x));return
   if a in ('login','parking','history','sync'):
