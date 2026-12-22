@@ -22,3 +22,45 @@ with tempfile.TemporaryDirectory() as tmp:
  assert ['필수 항목 테스트'] in s.db['terms']
  assert 'login_data' not in s.state()
  print('ok')
+with tempfile.TemporaryDirectory() as tmp:
+ from client import Client,Issue
+ from unittest.mock import patch
+ import json
+ c=Client(s.Path(tmp));c.key='test'
+ with patch('urllib.request.build_opener') as opener,patch('time.sleep'):
+  opener.return_value.open.return_value.__enter__.return_value.read.return_value=b'{}'
+  c.reserve(dict(v,date='2027-02-02'))
+  req=opener.return_value.open.call_args.args[0]
+  assert req.method=='POST' and req.host=='api-car.apti.co.kr'
+  assert json.loads(req.data)==dict(carNoInformation=v['car'],visitDate='20270202',visitPhoneNo=v['phone'])
+  c.cancel('test123')
+  req=opener.return_value.open.call_args.args[0]
+  assert req.method=='PUT' and req.full_url.endswith('/reservation/test123')
+ s.root=s.Path(tmp);s.path=s.root/'state.json';s.db=s.initial()
+ class Fake:
+  key='test'
+  def __init__(self):self.rows=[];self.calls=[]
+  def parking(self,m):return self.rows.copy(),''
+  def reserve(self,r):
+   self.calls.append('book')
+   self.rows.append(dict(car=r['car'],date=r['date'],id=str(len(self.calls)),canCancel=True))
+  def cancel(self,rid):
+   self.calls.append('cancel')
+   self.rows=[r for r in self.rows if r['id']!=rid]
+ s.client=f=Fake()
+ def run(a,rows):
+  assert s.gate.acquire()
+  s.batch(a,rows)
+ x=dict(v,start='2027-02-01',end='2027-02-03',confirmed=True)
+ entries=s.prepare('book',x)
+ run('book',entries);run('book',entries)
+ assert f.calls==['book']*3 and len(s.db['queue'])==3
+ sel=s.prepare('cancel',dict(confirmed=True,ids=['1','2'],snapshot=[list(s.identity(r)) for r in f.rows[:2]]))
+ f.rows[0]['date']='2027-02-10';run('cancel',sel);assert len(f.calls)==3
+ f.rows[0]['date']='2027-02-01';run('cancel',sel)
+ assert len(f.rows)==1 and f.calls[-2:]==['cancel','cancel']
+ f.reserve=lambda r:None
+ run('book',entries)
+ assert s.db['queue']['00가0000@2027-02-01']['status']=='결과 확인 필요'
+ assert s.db['queue']['00가0000@2027-02-02']['status']=='취소 확인'
+ print('batch checks passed')
