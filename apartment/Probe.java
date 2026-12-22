@@ -17,7 +17,7 @@ public class Probe extends AccessibilityService {
   maxFields=scans=0; labels.clear();
  }
  static String diag(){
-  return "v0.2 · 스캔 "+scans+" · 웹뷰 "+web+"\n목록 "+list+" · 양식 "+form+" · 달력 "+calendar+
+  return "v0.3 · 스캔 "+scans+" · 웹뷰 "+web+"\n목록 "+list+" · 양식 "+form+" · 달력 "+calendar+
    "\n입력칸 최대 "+maxFields+" · 차량 형식 "+carSeen+" · 전화 형식 "+phoneSeen+
    "\n두 값 동시 확인 "+both+"\n자동입력 "+(filled?"시도":"미시도")+" · "+(state.isEmpty()?"양식 미확인":state)+"\n감지 문구 "+labels;
  }
@@ -75,7 +75,8 @@ public class Probe extends AccessibilityService {
   calendar|=cal;
   maxFields=Math.max(maxFields,fields.size());
   boolean context=s.contains("방문일")||s.contains("방문차량")||(s.contains("차량번호")&&s.contains("휴대폰")&&s.contains("즐겨찾기"));
-  boolean target=context&&((s.contains("차량번호")&&s.contains("휴대폰"))||fields.size()>=2||s.contains("방문차량을예약해주세요"));
+  boolean triple=Check.parking(s,fields.size());
+  boolean target=triple||context&&((s.contains("차량번호")&&s.contains("휴대폰"))||fields.size()>=2||s.contains("방문차량을예약해주세요"));
   if(!target)return;
   form=true;
   AccessibilityNodeInfo a=null,p=null;
@@ -93,7 +94,22 @@ public class Probe extends AccessibilityService {
   carSeen|=c;phoneSeen|=d;both|=c&&d;
   if(filled||cal)return;
   if(plate.isEmpty()){state="조회 전용";return;}
-  if(fields.size()!=2){state="입력칸 "+fields.size()+"개";return;}
+  if(triple){
+   int[][] boxes=new int[3][4];
+   for(int i=0;i<3;i++){
+    AccessibilityNodeInfo n=fields.get(i);
+    android.graphics.Rect r=new android.graphics.Rect();
+    n.getBoundsInScreen(r);
+    boxes[i]=new int[]{r.left,r.top,r.right,r.bottom};
+    if(!"android.widget.EditText".equals(String.valueOf(n.getClassName()))||!n.isEnabled()){
+     state="입력칸 속성 불일치";return;
+    }
+   }
+   if(!Check.aligned(boxes)||(a!=null&&a!=fields.get(0))||(p!=null&&p!=fields.get(1))){
+    state="입력칸 배치 불일치";return;
+   }
+   a=fields.get(0);p=fields.get(1);
+  }else if(fields.size()!=2){state="입력칸 "+fields.size()+"개";return;}
   if(a==null||p==null||a==p){state="입력칸 구분 불가";return;}
   if(!a.isEnabled()||!p.isEnabled()||!empty(a)||!empty(p)){state="기존 값 또는 비활성";return;}
   filled=true;
