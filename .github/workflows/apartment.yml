@@ -1,0 +1,19 @@
+name: Apartment phone test
+on:
+  push:
+    paths: ['.github/workflows/apartment.yml','apartment/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          bash apartment/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Apartment-test
+          path: apartment/out/Apartment-test.apk
