@@ -13,7 +13,7 @@ tz=dt.timezone(dt.timedelta(hours=9))
 def now():return dt.datetime.now(tz)
 def today():return now().date()
 def initial():
- return dict(fees={},favorites={},rules={},queue={},terms=[DEFAULT],pending=None,status="로컬 모드 · 공식 예약 서버 미연결",remaining="",last="",auto=False,updated="",delay=90)
+ return dict(fees={},favorites={},rules={},queue={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90)
 db=initial()
 if path.exists():db.update(json.loads(path.read_text()))
 def save():
@@ -41,11 +41,19 @@ def add(v,ds,source):
    db['queue'][k]=dict(v,date=d,status='대기',source=source,reason="");n+=1
  return n
 def monthrun(day):
+ ready=[]
  for rule in db['rules'].values():
   m=str(day)[:7]
   if rule['enabled'] and day.day==1 and rule.get('last')!=m:
    end=day.replace(day=calendar.monthrange(day.year,day.month)[1])
-   add(vehicle(rule),dates(str(day),str(end),rule['days']),'매월');rule['last']=m;save()
+   ds=dates(str(day),str(end),rule['days'])
+   add(vehicle(rule),ds,'매월');rule['last']=m
+   if rule.get('execute'):
+    ready.extend(dict(vehicle(rule),date=d) for d in ds if db['queue'][rule['car']+'@'+d]['status']=='대기' and db['queue'][rule['car']+'@'+d]['source']=='매월')
+   save()
+ if ready:
+  if client.key and DEFAULT in db['terms'] and not gate.locked():launch_batch('book',ready)
+  else:message('매월 일정 대기 · 로그인 또는 동의 상태 확인 필요')
 def bill(x):
  m=x['month']; check(dt.datetime.strptime(m,'%Y-%m').strftime('%Y-%m')==m and m<=str(today())[:7])
  def val(v):
@@ -84,6 +92,99 @@ def importrows(content):
 
 from client import Client,Issue
 client=Client(root)
+halt=threading.Event()
+def monthid(x):
+ m=x.replace('-','')
+ check(re.fullmatch(r'20[0-9]{2}(0[1-9]|1[012])',m),'조회 월을 확인하세요')
+ return m
+def refresh(m):
+ visits,rem=client.parking(monthid(m))
+ with lock:
+  db.update(visits=visits,visitMonth=m,remaining=rem,last=now().strftime('%m.%d %H:%M'))
+  save()
+ return visits
+def identity(row):
+ return (row['car'],row['date'],row['id'])
+def eligible(r):
+ return r.get('canCancel') and r['date']>=str(today()) and r.get('id')
+def prepare(action,x):
+ check(client.key,'설정에서 아파트아이 계정을 먼저 연결하세요')
+ check(x.get('confirmed') is True,'전송할 내역을 확인하세요')
+ if action=='cancel':
+  ids=x['ids']
+  check(isinstance(ids,list) and 0<len(ids)<=31 and len(set(ids))==len(ids))
+  rows=[r.copy() for r in db.get('visits',[]) if eligible(r) and r['id'] in ids]
+  check(len(rows)==len(ids) and {r['id'] for r in rows}==set(ids),'목록을 다시 조회하세요')
+  check(sorted([list(identity(r)) for r in rows])==sorted(x['snapshot']),'변경된 예약입니다. 다시 확인하세요')
+  return rows
+ check(DEFAULT in db['terms'],'설정에서 필수 항목 동의 설정을 확인하세요')
+ if action=='book':
+  ds=dates(x['start'],x['end'],x['days'])
+  rows=[dict(vehicle(x),date=d) for d in ds]
+ else:
+  check(action=='send' and len(set(x['keys']))==len(x['keys']))
+  rows=[]
+  for k in x['keys']:
+   r=db['queue'][k]
+   check(r['status']=='대기','대기 상태의 일정만 전송할 수 있습니다')
+   rows.append(dict(vehicle(r),date=r['date']))
+ check(0<len(rows)<=31,'한 번에 1~31일을 선택하세요')
+ check(all(today()<=dt.date.fromisoformat(r['date'])<=today()+dt.timedelta(days=90) for r in rows),'오늘부터 90일 이내로 지정하세요')
+ return rows
+def batch(action,rows):
+ cancel=action=='cancel'
+ ok=skip=0
+ current=None
+ sent=False
+ try:
+  for i,r in enumerate(rows):
+   if halt.is_set():break
+   sent=False;current=None
+   k=r['car']+'@'+r['date']
+   m=r['date'][:7]
+   with lock:
+    db['status']=f"{'취소' if cancel else '예약'} {i+1}/{len(rows)} · {r['date']} 확인 중"
+    save()
+   before=refresh(m)
+   matches=[x for x in before if x['car']==r['car'] and x['date']==r['date']]
+   with lock:
+    if cancel:
+     selected=[v for v in before if v['id']==r['id']]
+     if len(selected)!=1 or not eligible(selected[0]) or identity(selected[0])!=identity(r):raise Issue('예약번호 또는 차량 정보 변경 · 취소 중단')
+    elif matches:
+     skip+=1
+     if k in db['queue']:db['queue'][k].update(status='이미 예약됨',reason='')
+     save();continue
+    if halt.is_set():break
+    if not cancel and db['queue'].get(k,{}).get('status')=='결과 확인 필요':raise Issue('미확정 내역을 먼저 확인하세요')
+    current=db['queue'].setdefault(k,dict(r,source='서버' if cancel else '일괄'))
+    if not cancel:current.update(r)
+    current.update(status='결과 확인 필요',reason='취소' if cancel else '예약')
+    save()
+   sent=True
+   if cancel:client.cancel(r['id'])
+   else:client.reserve(r)
+   after=refresh(m)
+   if cancel:
+    verified=not any(v['id']==r['id'] or (v['car']==r['car'] and v['date']==r['date']) for v in after)
+   else:
+    verified=any(v['car']==r['car'] and v['date']==r['date'] for v in after)
+   if not verified:raise Issue('서버 반영 미확인 · 자동 재시도 중지')
+   with lock:
+    current.update(status='취소 확인' if cancel else '예약 확인',reason='')
+    ok+=1;sent=False;save()
+  message(('중지 · ' if halt.is_set() else '')+('취소' if cancel else '예약')+f' 확인 {ok}건 · 중복 {skip}건 · 미처리 {len(rows)-ok-skip}건')
+ except Exception as exc:
+  detail=str(exc) if isinstance(exc,Issue) else '통신 또는 응답 형식 확인 필요'
+  message(f'{detail} · 완료 {ok}건 · 중복 {skip}건'+(' · 마지막 요청은 재전송 전에 공식 앱 확인' if sent else ''))
+ finally:
+  gate.release()
+def launch_batch(a,rows):
+ check(gate.acquire(False),'다른 요청 진행 중')
+ halt.clear()
+ db['status']=f'{len(rows)}건 확인 시작'
+ threading.Thread(target=batch,args=(a,rows),daemon=True).start()
+
 def sync(x):
  try:
   a=x['action']
@@ -91,9 +192,7 @@ def sync(x):
    message("휴대폰 계정 로그인 중");client.login(x);message("연결됨 · 원하는 항목을 동기화하세요");return
   if not client.key:raise Issue('설정에서 휴대폰 계정 로그인 또는 재로그인을 진행하세요')
   if a=='parking':
-   visits,rem=client.parking(today().strftime('%Y%m'))
-   with lock:
-    db.update(visits=visits,remaining=rem,last=now().strftime('%m.%d %H:%M'));save()
+   visits=refresh(x.get('month') or str(today())[:7])
    favs=client.favorites();n=0
    with lock:
     for r in favs:
@@ -126,15 +225,20 @@ def mark(k):
 def act(x):
  a=x['action']
  with lock:
+  if a=='stop':
+   halt.set();return
   check(not gate.locked(),'동기화가 진행 중입니다')
+  if a in ('book','send','cancel'):
+   launch_batch(a,prepare(a,x));return
   if a in ('login','parking','history','sync'):
    if a=='login':
     check(time.time()>=db.get('loginAfter',0),'로그인 시도 후 1분간 기다려 주세요')
     db['loginAfter']=time.time()+60
    else:
     check(client.key,'아파트아이 계정을 먼저 연결하세요')
-    check(time.time()>=db.get('after'+a,0),'조회 간격은 15분입니다')
-    db['after'+a]=time.time()+900
+    if a=='parking':monthid(x.get('month') or str(today())[:7])
+    check(time.time()>=db.get('after'+a+(x.get('month','') if a=='parking' else ''),0),'조회 간격은 15분입니다')
+    db['after'+a+(x.get('month','') if a=='parking' else '')]=time.time()+900
    gate.acquire();threading.Thread(target=sync,args=(x,),daemon=True).start()
   elif a=='forget':client.clear();db['status']='로그인 정보를 지웠습니다'
   elif a=='done':mark(x['key'])
@@ -150,7 +254,9 @@ def act(x):
    n=add(vehicle(x),ds,'직접');db['status']=f"{n}건 추가 · 중복 {len(ds)-n}건 제외"
   elif a=='rule':
    v=vehicle(x);check(x['days'] and set(x['days'])<=set(range(7)))
-   db['rules'][v['car']]=dict(v,days=x['days'],enabled=True,last=str(today())[:7])
+   auto=x.get('execute') is True
+   if auto:check(client.key and DEFAULT in db['terms'] and x.get('confirmed') is True,'계정 연결과 동의 확인이 필요합니다')
+   db['rules'][v['car']]=dict(v,days=x['days'],enabled=True,execute=auto,last=str(today())[:7])
   elif a=='remove':
    group=x['group'];check(group in ('favorites','rules','queue'))
    k=x['key'];row=db[group][k]
@@ -171,7 +277,7 @@ def timer():
  while True:
   try:
    with lock:
-    monthrun(today())
+    if not gate.locked():monthrun(today())
   except Exception:message("예약 일정 확인 필요")
   time.sleep(10)
 class HTTP(BaseHTTPRequestHandler):
@@ -196,6 +302,7 @@ class HTTP(BaseHTTPRequestHandler):
    self.send({"ok":True})
   except (KeyError,TypeError,AttributeError,ValueError) as e:self.send({"error":str(e)[:100] if isinstance(e,ValueError) else "입력을 확인하세요"},400)
 if __name__=='__main__':
+ if db['status'].startswith('로컬 모드'):db['status']=initial()['status']
  for r in db['queue'].values():
   if r['status'] in ('진행 중','결과 확인 필요'):r['status']='결과 확인 필요';db['auto']=False
  save()
