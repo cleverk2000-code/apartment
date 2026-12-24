@@ -38,10 +38,26 @@ class Client:
   self.login_data=json.loads(self.file.read_text()) if self.file.exists() else {}
   self.last=0
   self.cool=0;self.policy={}
+  self.session=root/'session.json'
   self.key=''
+  if self.login_data and self.session.exists():
+   try:
+    saved=json.loads(self.session.read_text())
+    if saved.get('id')==self.login_data.get('id') and isinstance(saved.get('key'),str):
+     self.key=saved['key']
+   except (OSError,ValueError,AttributeError):pass
+ def drop_session(self):
+  self.key='';self.session.unlink(missing_ok=True)
+ def remember_session(self):
+  if not self.login_data or not self.key:return
+  fd=os.open(self.session.with_suffix('.tmp'),os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+  with os.fdopen(fd,'w') as f:
+   os.fchmod(f.fileno(),0o600)
+   json.dump({'id':self.login_data['id'],'key':self.key},f);f.flush();os.fsync(f.fileno())
+  self.session.with_suffix('.tmp').replace(self.session)
  def clear(self):
-  self.key='';self.login_data={};self.file.unlink(missing_ok=True)
- def call(self,path,body=None,method=None):
+  self.drop_session();self.login_data={};self.file.unlink(missing_ok=True)
+ def call(self,path,body=None,method=None,diagnostic=None):
   if time.time()<self.cool:raise Issue('요청 제한 중 · 한 시간 뒤 확인하세요')
   time.sleep(max(0,self.last+5-time.monotonic()))
   self.last=time.monotonic()
@@ -55,14 +71,25 @@ class Client:
    with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
     raw=res.read(2000000);data=json.loads(raw) if raw else {}
   except urllib.error.HTTPError as e:
+   if diagnostic is not None:
+    diagnostic['http']=e.code
+    try:
+     data=json.loads(e.read(32768))
+     if isinstance(data,dict):
+      for k in ('code','errorCode','status'):
+       v=str(data.get(k,''))
+       if re.fullmatch(r'[0-9]{3,8}',v):diagnostic[k]=v
+      msg=' '.join(str(data.get(k,'')) for k in ('message','displayMessage','error'))
+      diagnostic['reason']=[k for k in ('고지','관리비','조회','기간','회원','가입','세대','월','주소','전자고지서','권한','없','제한','인증') if k in msg]
+    except Exception:pass
    if e.code in (401,403):
-    self.key='';raise Issue('인증 만료 또는 접근 거부 · 재로그인을 확인하세요')
+    self.drop_session();raise Issue('인증 만료 또는 접근 거부 · 재로그인을 확인하세요')
    if e.code in (429,503):
     self.cool=time.time()+3600;raise Issue('서비스 요청 제한 · 1시간 중단')
    raise Issue('조회 중단 · HTTP '+str(e.code))
   except Exception:raise Issue('서버 연결 또는 응답 형식을 확인하세요')
   if isinstance(data,dict) and (any(str(data.get(k)) in ('401','403','90001','90002','90005') for k in ('status','code')) or ('로그인' in str(data.get('message')) and any(t in str(data.get('message')) for t in ('만료','필요')))):
-   self.key='';raise Issue('인증 또는 조회 실패 · 계정을 확인하세요')
+   self.drop_session();raise Issue('인증 또는 조회 실패 · 계정을 확인하세요')
   if isinstance(data,dict) and data.get("success") is False:raise Issue("서버에서 요청을 처리하지 못했습니다")
   return data
  def login(self,x):
@@ -70,7 +97,7 @@ class Client:
   phone=x.get('id') or saved.get('id','')
   password=x.get('pw') or saved.get('pw','')
   if not re.fullmatch('010[0-9]{8}',phone) or not password:raise Issue('아파트아이 휴대폰 계정을 먼저 설정하세요')
-  self.key=''
+  self.drop_session()
   res=self.call('/api/v2/login/phone',dict(id=phone,password=password,plainText=password))
   if not isinstance(res,dict) or not res.get('mblToken'):raise Issue('로그인 실패 · 아파트아이 계정 또는 인증 방식을 확인하세요')
   self.key=res['mblToken']
@@ -80,6 +107,7 @@ class Client:
     temp=self.file.with_suffix('.tmp')
     temp.write_text(json.dumps(self.login_data));os.chmod(temp,0o600);temp.replace(self.file)
    else:self.login_data={};self.file.unlink(missing_ok=True)
+  self.remember_session()
  def fees(self,m):
   ym=m.replace('-','')
   h=self.call('/api/v2/manage/home/'+ym)
@@ -124,10 +152,40 @@ class Client:
   if not isinstance(data,list):raise Issue('즐겨찾기 형식 미확인')
   return [dict(name=i.get('visitorName') or i.get('name') or '',car=i.get('carNoInformation') or i.get('carNo') or i.get('carNumber') or '',phone=i.get('visitPhoneNo') or i.get('phoneNumber') or i.get('mobileNo') or i.get('phone') or '') for i in data if isinstance(i,dict)]
 
+ def check_saved_token(self):
+  """Run one read-only provider token check; never re-login or delete the saved session."""
+  if not self.key:return {'result':'no_token'}
+  if time.time()<self.cool:return {'result':'rate_limited'}
+  time.sleep(max(0,self.last+5-time.monotonic()))
+  self.last=time.monotonic()
+  headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'HA-Apartment-Local/1.1','mbl-token':self.key}
+  req=urllib.request.Request('https://api-main.apti.co.kr/api/v2/user/check-token',method='POST',headers=headers)
+  try:
+   with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
+    result={'http':res.status,'result':'unknown'}
+    raw=res.read(2000000)
+    try:data=json.loads(raw) if raw else {}
+    except (ValueError,UnicodeError):return result
+  except urllib.error.HTTPError as e:
+   if e.code in (429,503):self.cool=time.time()+3600
+   return {'http':e.code,'result':'rejected' if e.code in (401,403) else 'rate_limited' if e.code in (429,503) else 'unknown'}
+  except (OSError,ValueError):return {'result':'unknown'}
+  if isinstance(data,dict):
+   codes={k:str(data[k]) for k in ('status','code','errorCode') if k in data and re.fullmatch('[0-9]{1,8}',str(data[k]))}
+   flags={k:data[k] for k in ('valid','isValid','success') if type(data.get(k)) is bool}
+   result.update(codes=codes,flags=flags)
+   if any(v in ('401','403','90001','90002','90005') for v in codes.values()) or flags.get('valid') is False or flags.get('isValid') is False:
+    result['result']='rejected'
+   elif flags.get('success') is False:result['result']='unknown'
+   elif flags.get('valid') is True or flags.get('isValid') is True:result['result']='valid'
+   elif flags.get('success') is True:result['result']='accepted'
+   elif data:result['result']='response'
+  return result
+
  def verify(self):
   res=self.call('/api/v2/user/check-token',method='POST')
   if not isinstance(res,dict) or res.get('valid') is False or res.get('isValid') is False:
-   self.key='';raise Issue('로그인 확인 실패 · 재로그인 필요')
+   self.drop_session();raise Issue('로그인 확인 실패 · 재로그인 필요')
   return '세션 확인 요청 정상 응답' if res else '빈 응답 · 유효성 미확인'
 
  def collect(self,mode):
