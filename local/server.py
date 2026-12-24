@@ -1,4 +1,4 @@
-import calendar, datetime as dt, json, os, re, threading, time, secrets, tempfile
+import calendar, datetime as dt, json, os, random, re, threading, time, secrets, tempfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from history_probe import run as run_history_probe
@@ -264,8 +264,8 @@ def batch(action,rows,parking_month=None):
     current.update(status='결과 확인 필요',reason='취소' if cancel else '예약')
     save()
    if parking_month is not None and last_send is not None:
-    # Space actual submissions, including time spent verifying the last result.
-    if halt.wait(max(0,30-(time.monotonic()-last_send))):
+    # Space actual submissions by a random 19-35s interval, including verification time.
+    if halt.wait(max(0,random.uniform(19,35)-(time.monotonic()-last_send))):
      with lock:current.update(status='대기',reason='');save()
      break
    if parking_month is not None and (not network_ready() or halt.is_set()):
