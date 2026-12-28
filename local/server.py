@@ -20,7 +20,7 @@ tz=dt.timezone(dt.timedelta(hours=9))
 def now():return dt.datetime.now(tz)
 def today():return now().date()
 def initial():
- return dict(fees={},favorites={},rules={},queue={},manual_reports={},parking_months={},refresh_settings={"billing":0,"parking":0},manual_visits={},combined_records={},combined_receipts={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90,provider_paused=True)
+ return dict(fees={},favorites={},rules={},queue={},manual_reports={},parking_months={},refresh_settings={"billing":0,"parking":0},parking_lookup_paused=True,manual_visits={},combined_records={},combined_receipts={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90,provider_paused=True)
 db=initial()
 if path.exists():db.update(json.loads(path.read_text()))
 BILL_TARGETS=monthly.targets_from_file()
@@ -92,6 +92,7 @@ def monthrun(day, immediate=False, selected=None):
  else:
   db['parking_month_runs'][m]['status']='대기 또는 기존 예약만 있음';save()
 def auto_refresh():
+ if db.get("parking_lookup_paused",True):return
  if not network_ready() or gate.locked() or time.time()<client.cool:return
  for key,action in [('parking','parking')]:
   hours=db.get('refresh_settings',{}).get(key,0)
@@ -457,6 +458,18 @@ def act(x):
  with lock:
   if a=='stop':
    halt.set();return
+  if a=='parking-lookup-pause':
+   check(type(x.get('paused')) is bool,'조회 중단 여부를 확인하세요')
+   paused=x['paused']
+   was_paused=db.get('parking_lookup_paused',True)
+   db['parking_lookup_paused']=paused
+   if was_paused and not paused:
+    hours=db.get('refresh_settings',{}).get('parking',0)
+    if hours:db.setdefault('refresh_due',{})['parking']=time.time()+hours*3600
+   db['status']='방문주차 독립 조회 중단 · 예약 결과 확인 유지' if paused else '방문주차 조회 재개 · 정기 조회는 설정 시간 후 실행'
+   save();return
+  if a in ('parking','parking-policy','favorites-refresh'):
+   check(not db.get('parking_lookup_paused',True),'방문주차 조회 중단 중 · 조회 재개 버튼을 사용하세요')
   check(not gate.locked(),'동기화가 진행 중입니다')
   if a=='energy-comparison-import':
    import math
