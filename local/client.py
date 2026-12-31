@@ -1,5 +1,5 @@
 """Opt-in account access. No redirects, credential logging or automatic login retries."""
-import json, time, urllib.request, urllib.error, threading, os, re
+import json, time, urllib.request, urllib.error, threading, os, re, uuid
 from pathlib import Path
 class Issue(Exception):pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -39,6 +39,16 @@ class Client:
   self.last=0
   self.cool=0;self.policy={}
   self.session=root/'session.json'
+  self.device=root/'device.json';self.adid=''
+  try:self.adid=str(json.loads(self.device.read_text()).get('adid') or '')
+  except Exception:pass
+  if not self.adid:
+   self.adid=str(uuid.uuid4())
+   try:
+    fd=os.open(self.device.with_suffix('.tmp'),os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    with os.fdopen(fd,'w') as f:json.dump({'adid':self.adid},f)
+    self.device.with_suffix('.tmp').replace(self.device)
+   except OSError:pass
   self.key=''
   if self.login_data and self.session.exists():
    try:
@@ -61,7 +71,7 @@ class Client:
   if time.time()<self.cool:raise Issue('요청 제한 중 · 한 시간 뒤 확인하세요')
   time.sleep(max(0,self.last+5-time.monotonic()))
   self.last=time.monotonic()
-  headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'HA-Apartment-Local/1.1'}
+  headers={'Accept':'application/json','Content-Type':'application/json; charset=utf-8','User-Agent':'Dart/3.9 (dart:io)','app-version':'3.3.62','adid':self.adid,'adid-idfa':self.adid,'push-token':'','finger-push-token':''}
   if self.key:headers['mbl-token']=self.key
   parking=path.startswith('/api/parking/')
   host='https://api-car.apti.co.kr' if parking else 'https://api-main.apti.co.kr'
@@ -71,10 +81,11 @@ class Client:
    with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
     raw=res.read(2000000);data=json.loads(raw) if raw else {}
   except urllib.error.HTTPError as e:
+   err_raw=e.read(65536)
    if diagnostic is not None:
     diagnostic['http']=e.code
     try:
-     data=json.loads(e.read(32768))
+     data=json.loads(err_raw)
      if isinstance(data,dict):
       for k in ('code','errorCode','status'):
        v=str(data.get(k,''))
@@ -83,7 +94,11 @@ class Client:
       diagnostic['reason']=[k for k in ('고지','관리비','조회','기간','회원','가입','세대','월','주소','전자고지서','권한','없','제한','인증') if k in msg]
     except Exception:pass
    if e.code in (401,403):
-    self.drop_session();raise Issue('인증 만료 또는 접근 거부 · 재로그인을 확인하세요')
+    try:json.loads(err_raw);is_json=True
+    except Exception:is_json=False
+    if is_json:
+     self.drop_session();raise Issue('인증 만료 · 재로그인을 확인하세요')
+    raise Issue('서버 접속 거절 · 연결 경로를 확인하세요')
    if e.code in (429,503):
     self.cool=time.time()+3600;raise Issue('서비스 요청 제한 · 1시간 중단')
    raise Issue('조회 중단 · HTTP '+str(e.code))
@@ -158,7 +173,7 @@ class Client:
   if time.time()<self.cool:return {'result':'rate_limited'}
   time.sleep(max(0,self.last+5-time.monotonic()))
   self.last=time.monotonic()
-  headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'HA-Apartment-Local/1.1','mbl-token':self.key}
+  headers={'Accept':'application/json','Content-Type':'application/json; charset=utf-8','User-Agent':'Dart/3.9 (dart:io)','app-version':'3.3.62','adid':self.adid,'adid-idfa':self.adid,'push-token':'','finger-push-token':'','mbl-token':self.key}
   req=urllib.request.Request('https://api-main.apti.co.kr/api/v2/user/check-token',method='POST',headers=headers)
   try:
    with urllib.request.build_opener(NoRedirect()).open(req,timeout=18) as res:
