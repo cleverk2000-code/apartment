@@ -155,11 +155,9 @@ def mqtt_loop(db,lock):
             if broker.get('ssl'):c.tls_set()
             c.connect(broker['host'],int(broker['port']),60);c.loop_start()
             previous=None
-            while c.is_connected() is False:
-                time.sleep(.2)
-                if not c.is_connected():
-                    # bounded below via connection state/retry; no tight spin
-                    break
+            for _ in range(40):
+                if c.is_connected():break
+                time.sleep(.25)
             while True:
                 if not c.is_connected():
                     time.sleep(1)

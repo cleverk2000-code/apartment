@@ -120,7 +120,11 @@ class Client:
    if x.get('remember'):
     self.login_data=dict(id=phone,pw=password)
     temp=self.file.with_suffix('.tmp')
-    temp.write_text(json.dumps(self.login_data));os.chmod(temp,0o600);temp.replace(self.file)
+    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    with os.fdopen(fd,'w') as f:
+     os.fchmod(f.fileno(),0o600)
+     json.dump(self.login_data,f);f.flush();os.fsync(f.fileno())
+    temp.replace(self.file)
    else:self.login_data={};self.file.unlink(missing_ok=True)
   self.remember_session()
  def fees(self,m):

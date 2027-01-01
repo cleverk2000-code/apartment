@@ -6,7 +6,8 @@ with tempfile.TemporaryDirectory() as tmp:
  v=dict(name='예시',car='00가0000',phone='01000000000',days=[1,2,3,4,5])
  assert len(s.months())==24
  s.act(dict(v,action="rule"))
- s.today=lambda:dt.date(2027,2,1)
+ s.today=lambda:dt.date(2027,1,31)
+ s.now=lambda:dt.datetime(2027,1,31,12,0,tzinfo=s.tz)
  s.monthrun(s.today());s.monthrun(s.today())
  assert len(s.db['queue'])==20
  s.act(dict(v,action="plan",start="2027-02-01",end="2027-02-28"))
@@ -36,9 +37,11 @@ with tempfile.TemporaryDirectory() as tmp:
   c.cancel('test123')
   req=opener.return_value.open.call_args.args[0]
   assert req.method=='PUT' and req.full_url.endswith('/reservation/test123')
- s.root=s.Path(tmp);s.path=s.root/'state.json';s.db=s.initial()
+ s.root=s.Path(tmp);s.path=s.root/'state.json';s.db=s.initial();s.db['provider_paused']=False
+ s.today=lambda:dt.date(2027,2,1)
  class Fake:
   key='test'
+  policy={}
   def __init__(self):self.rows=[];self.calls=[]
   def parking(self,m):return self.rows.copy(),''
   def reserve(self,r):
@@ -63,4 +66,6 @@ with tempfile.TemporaryDirectory() as tmp:
  run('book',entries)
  assert s.db['queue']['00가0000@2027-02-01']['status']=='결과 확인 필요'
  assert s.db['queue']['00가0000@2027-02-02']['status']=='취소 확인'
+ s.act(dict(action='remove',group='queue',key='00가0000@2027-02-01'))
+ assert '00가0000@2027-02-01' not in s.db['queue']
  print('batch checks passed')

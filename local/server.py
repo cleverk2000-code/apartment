@@ -611,7 +611,7 @@ def act(x):
    group=x['group'];check(group in ('favorites','rules','queue'))
    k=x['key'];row=db[group][k]
    if group=='queue':
-    check(row['status'] in ('대기','확인 필요','기한 지남'))
+    check(row['status'] in ('대기','확인 필요','결과 확인 필요','기한 지남'))
     if (db['pending'] or {}).get('key')==k:db['pending']=None
    del db[group][k]
   elif a=='change':
