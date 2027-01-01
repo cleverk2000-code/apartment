@@ -71,9 +71,11 @@ class Client:
   if time.time()<self.cool:raise Issue('요청 제한 중 · 한 시간 뒤 확인하세요')
   time.sleep(max(0,self.last+5-time.monotonic()))
   self.last=time.monotonic()
-  headers={'Accept':'application/json','Content-Type':'application/json; charset=utf-8','User-Agent':'Dart/3.9 (dart:io)','app-version':'3.3.62','adid':self.adid,'adid-idfa':self.adid,'push-token':'','finger-push-token':''}
-  if self.key:headers['mbl-token']=self.key
   parking=path.startswith('/api/parking/')
+  headers={'Accept':'application/json','User-Agent':'Dart/3.9 (dart:io)','app-version':'3.3.62','adid':self.adid}
+  if body is not None:headers['Content-Type']='application/json; charset=utf-8'
+  if not parking:headers.update({'adid-idfa':self.adid,'push-token':'','finger-push-token':''})
+  if self.key:headers['mbl-token']=self.key
   host='https://api-car.apti.co.kr' if parking else 'https://api-main.apti.co.kr'
   if parking and not self.key:raise Issue("아파트아이 재로그인이 필요합니다")
   req=urllib.request.Request(host+path,method=method,data=None if body is None else json.dumps(body).encode(),headers=headers)

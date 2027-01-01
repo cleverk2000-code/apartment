@@ -34,9 +34,14 @@ with tempfile.TemporaryDirectory() as tmp:
   req=opener.return_value.open.call_args.args[0]
   assert req.method=='POST' and req.host=='api-car.apti.co.kr'
   assert json.loads(req.data)==dict(carNoInformation=v['car'],visitDate='20270202',visitPhoneNo=v['phone'])
+  hdrs={k.lower():val for k,val in req.header_items()}
+  assert hdrs['mbl-token']=='test' and 'content-type' in hdrs
+  assert not any(k in hdrs for k in ('adid-idfa','push-token','finger-push-token'))
   c.cancel('test123')
   req=opener.return_value.open.call_args.args[0]
   assert req.method=='PUT' and req.full_url.endswith('/reservation/test123')
+  hdrs={k.lower():val for k,val in req.header_items()}
+  assert 'content-type' not in hdrs and not any(k in hdrs for k in ('adid-idfa','push-token','finger-push-token'))
  s.root=s.Path(tmp);s.path=s.root/'state.json';s.db=s.initial();s.db['provider_paused']=False
  s.today=lambda:dt.date(2027,2,1)
  class Fake:
