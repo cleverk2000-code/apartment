@@ -73,4 +73,6 @@ with tempfile.TemporaryDirectory() as tmp:
  assert s.db['queue']['00가0000@2027-02-02']['status']=='취소 확인'
  s.act(dict(action='remove',group='queue',key='00가0000@2027-02-01'))
  assert '00가0000@2027-02-01' not in s.db['queue']
+ s.act(dict(action='public-energy-import',months={'2027-01':{'source':'서울시 통합정보마당 부과명세서','categories':{'electricity':{'feeAvg':62000,'usageAvg':350},'water':{'feeAvg':22000,'usageAvg':18.5}},'summary':{'avgFee':84000,'compAvg':20}}}))
+ assert s.db['public_energy_benchmarks']['2027-01']['categories']['water']['feeAvg']==22000
  print('batch checks passed')

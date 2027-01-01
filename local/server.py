@@ -20,7 +20,7 @@ tz=dt.timezone(dt.timedelta(hours=9))
 def now():return dt.datetime.now(tz)
 def today():return now().date()
 def initial():
- return dict(fees={},favorites={},rules={},queue={},manual_reports={},parking_months={},refresh_settings={"billing":0,"parking":0},parking_lookup_paused=True,manual_visits={},combined_records={},combined_receipts={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90,provider_paused=True)
+ return dict(fees={},favorites={},rules={},queue={},manual_reports={},parking_months={},refresh_settings={"billing":0,"parking":0},parking_lookup_paused=True,manual_visits={},combined_records={},combined_receipts={},public_energy_benchmarks={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90,provider_paused=True)
 db=initial()
 if path.exists():db.update(json.loads(path.read_text()))
 BILL_TARGETS=monthly.targets_from_file()
@@ -488,6 +488,39 @@ def act(x):
      check(existing is None or existing==v['current'],'기존 실제 사용량과 비교 자료 불일치')
     staged[m]=entry
    db.setdefault('energy_comparisons',{}).update(staged)
+   save();return
+  if a=='public-energy-import':
+   import math
+   incoming=x.get('months')
+   check(isinstance(incoming,dict) and 1<=len(incoming)<=24,'공개 비교 자료 월을 확인하세요')
+   staged={}
+   for m,entry in incoming.items():
+    check(re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])',m) and m<=str(today())[:7])
+    check(isinstance(entry,dict) and set(entry)<={'source','basis','categories','summary'} and isinstance(entry.get('source'),str) and 0<len(entry['source'].strip())<=60)
+    cats=entry.get('categories')
+    check(isinstance(cats,dict) and bool(cats) and set(cats)<={'electricity','water','hot_water','heat'})
+    clean_cats={}
+    for k,v in cats.items():
+     check(isinstance(v,dict) and bool(v) and set(v)<={'feeAvg','usageAvg'})
+     cv={}
+     if 'feeAvg' in v:
+      n=v['feeAvg'];check(type(n) is int and 0<=n<1000000000);cv['feeAvg']=n
+     if 'usageAvg' in v:
+      n=v['usageAvg'];check(type(n) in (int,float) and math.isfinite(n) and 0<=n<=1000000);cv['usageAvg']=n
+     clean_cats[k]=cv
+    row={'source':entry['source'].strip(),'categories':clean_cats}
+    if isinstance(entry.get('basis'),str) and entry['basis'].strip():row['basis']=entry['basis'].strip()[:120]
+    if 'summary' in entry:
+     s=entry['summary'];check(isinstance(s,dict) and set(s)<={'avgFee','compAvg'})
+     cs={}
+     if 'avgFee' in s:
+      n=s['avgFee'];check(type(n) is int and 0<=n<1000000000);cs['avgFee']=n
+     if 'compAvg' in s:
+      n=s['compAvg'];check(type(n) in (int,float) and math.isfinite(n) and -100<=n<=10000);cs['compAvg']=n
+     if cs:row['summary']=cs
+    staged[m]=row
+   db.setdefault('public_energy_benchmarks',{}).update(staged)
+   db['status']=f'공개 부과명세서 기준 {len(staged)}개월 비교 자료 저장'
    save();return
   if a=='combined-records':
    db['status']=apply_records(db,x['packet'],now().strftime('%Y-%m-%d %H:%M KST'))
