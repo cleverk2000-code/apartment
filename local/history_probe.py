@@ -1,5 +1,5 @@
 """Read-only billing availability check, using three fixed documented GET paths."""
-import re, time
+import random, re, time
 from client import Issue
 
 def ym(v):
@@ -51,7 +51,7 @@ def run(client,db,lock,save,today,halt):
            ('detail','/v3/api/management-fee/history'),
            ('prior','/v3/api/management-fee/history/'+prior.replace('-',''))]
     for i,(label,path) in enumerate(paths):
-        if i and halt.wait(12):break
+        if i and halt.wait(random.uniform(12,18)):break
         if halt.is_set():break
         report=dict(outcome='started')
         with lock:

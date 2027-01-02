@@ -1,6 +1,6 @@
 """Read-only provider data mapping. Unknown fields remain absent; no payment or reservation actions."""
 import datetime as dt
-import json,math,re
+import json,math,random,re
 from client import Issue
 from history_probe import ym,money
 from manual import SCHEMA,scalar
@@ -180,7 +180,7 @@ def run(client,db,lock,save,now,today,halt,mode="billing"):
     def record(label,val):
         with lock:status[label]=val;save()
     def query(label,path,method='GET'):
-        if status and halt.wait(12):raise Issue('상세 정보 조회 중지')
+        if status and halt.wait(random.uniform(12,18)):raise Issue('상세 정보 조회 중지')
         if halt.is_set():raise Issue('상세 정보 조회 중지')
         record(label,'요청')
         try:r=client.call(path,method=method)
@@ -243,7 +243,7 @@ def run(client,db,lock,save,now,today,halt,mode="billing"):
             e.update(map_fields('energy',row,{name:'use'}))
         if name in ('heat','gas'):e.update(map_fields('energy',row,{name+'_unit':'unit'}))
     with lock:merge_summary(db,em,'energy',e,checked);save()
-    if halt.wait(12):raise Issue('상세 정보 조회 중지')
+    if halt.wait(random.uniform(12,18)):raise Issue('상세 정보 조회 중지')
     record('방문주차','요청')
     try:visits,remaining=client.parking(current.replace('-',''))
     except Issue as ex:

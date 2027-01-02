@@ -1,6 +1,6 @@
 """Monthly management bill scheduler; one summary read/day until verified new bill.
 Only the HA-local MQTT broker is used. The official app login is never replaced."""
-import datetime as dt, json, os, re, time, urllib.request
+import datetime as dt, json, os, random, re, time, urllib.request
 from pathlib import Path
 from client import Issue
 from report_sync import SOURCE, flag, map_fields, day, merge_summary, merge_rows, detail_values, item_rows
@@ -56,9 +56,13 @@ def init_settings(db,targets,clock):
     return cfg
 
 def schedule_due(db,clock):
-    cfg=db['monthly_billing']; month=target_month(clock)
-    return (cfg.get('enabled') is True and 19<=clock.day<=23 and (clock.hour,clock.minute)>=(11,5)
-            and cfg.get('processed_month','')<month and cfg.get('attempted')!=clock.date().isoformat())
+    cfg=db['monthly_billing']; month=target_month(clock); day_iso=clock.date().isoformat()
+    if not (cfg.get('enabled') is True and 19<=clock.day<=23 and cfg.get('processed_month','')<month and cfg.get('attempted')!=day_iso):
+        return False
+    if cfg.get('jitter_day')!=day_iso or not isinstance(cfg.get('jitter_minute'),int) or not (5<=cfg['jitter_minute']<=55):
+        cfg['jitter_day']=day_iso
+        cfg['jitter_minute']=random.randint(5,55)
+    return (clock.hour,clock.minute)>=(11,cfg['jitter_minute'])
 
 def parse_summary(raw,month):
     if not isinstance(raw,dict) or ym(raw.get('billYm'))!=month:return None
@@ -90,7 +94,7 @@ def update(client,db,lock,save,clock,stop):
     details=[];detail_ok=False
     # All itemization is fetched only after a new summary is proven.
     try:
-        if not stop.wait(5):
+        if not stop.wait(random.uniform(6,12)):
             detail=client.call('/v3/api/management-fee/history')
             if isinstance(detail,dict) and ym(detail.get('billYm'))==month:
                 details=item_rows(detail)

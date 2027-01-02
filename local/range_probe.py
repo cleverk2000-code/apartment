@@ -1,5 +1,5 @@
 """Check the official management and analysis GET resources once, honoring the UI's period restriction."""
-import re
+import random, re
 from client import Issue
 from history_probe import ym, money
 
@@ -46,7 +46,7 @@ def range_run(client,db,lock,save,today,halt):
         info=asdict(asdict(h).get('managementFeeInfo'))
         record('main',dict(outcome='ok',shape=type(h).__name__,**main,total=money(payment.get('monthFee')) is not None))
         # The latest range and one historical amount check are separate from verified chart data.
-    if halt.wait(12):return
+    if halt.wait(random.uniform(12,18)):return
     h=query('analysis',ANALYSIS)
     analysis={}
     if h is not None:
@@ -67,7 +67,7 @@ def range_run(client,db,lock,save,today,halt):
         record('sample',dict(outcome='no verified range'));return
     requested=f'{int(last[:4])-1:04d}'+last[4:]
     target=requested if start<=requested<last else start
-    if halt.wait(12):return
+    if halt.wait(random.uniform(12,18)):return
     h=query('sample',MAIN+'/'+target.replace('-',''))
     if h is None:return
     p=asdict(asdict(h).get('paymentInfo'));i=asdict(asdict(h).get('managementFeeInfo'))

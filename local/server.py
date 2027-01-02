@@ -8,6 +8,7 @@ from manual import SCHEMA, apply as apply_manual
 from records import GROUPS, SOURCES, apply_records
 import billing_notice as monthly
 import parking_notice
+import alert_notice
 DEFAULT=["개인정보 수집 및 이용 동의","개인정보 제3자 제공 동의"]
 root=Path(os.getenv("APPDATA","/data"))
 root.mkdir(exist_ok=True)
@@ -19,6 +20,10 @@ token=secrets.token_urlsafe()
 tz=dt.timezone(dt.timedelta(hours=9))
 def now():return dt.datetime.now(tz)
 def today():return now().date()
+def next_due(hours):
+ base=hours*3600
+ span=max(180,min(1200,int(base*0.1)))
+ return time.time()+base+random.uniform(-span,span)
 def initial():
  return dict(fees={},favorites={},rules={},queue={},manual_reports={},parking_months={},refresh_settings={"billing":0,"parking":0},parking_lookup_paused=True,manual_visits={},combined_records={},combined_receipts={},public_energy_benchmarks={},terms=[DEFAULT],pending=None,status="계정을 연결하면 예약과 취소를 실행할 수 있습니다",remaining="",last="",auto=False,updated="",delay=90,provider_paused=True)
 db=initial()
@@ -30,9 +35,12 @@ def save():
   with tempfile.NamedTemporaryFile(dir=root,delete=False,mode='w') as f:
    json.dump(db,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
   os.replace(f.name,path)
-def network_ready():return bool(client.key) and not db.get('provider_paused',True)
+def network_ready():return bool(client.key) and not db.get('provider_paused',True) and not getattr(client,'blocked_403',False)
+def guard_summary():
+ cool=float(getattr(client,'cool',0) or 0)
+ return dict(cool_until=int(cool) if cool>time.time() else 0,reason=str(getattr(client,'cool_reason','') or ''),failures=int(getattr(client,'consecutive_failures',0) or 0),blocked_403=bool(getattr(client,'blocked_403',False)))
 def state():
- with lock:return dict(db,manual_schema=SCHEMA,combined_schema=GROUPS,combined_sources=SOURCES,billing_targets=BILL_TARGETS,billing_entity=monthly.ENTITY,busy=gate.locked(),connected=network_ready(),stored=bool(client.login_data),months=months(),csv=csvdata(),today=str(today()),token=token)
+ with lock:return dict(db,manual_schema=SCHEMA,combined_schema=GROUPS,combined_sources=SOURCES,billing_targets=BILL_TARGETS,billing_entity=monthly.ENTITY,guard=guard_summary(),busy=gate.locked(),connected=network_ready(),stored=bool(client.login_data),months=months(),csv=csvdata(),today=str(today()),token=token)
 def check(ok,msg="입력 내용을 확인해 주세요"):
  if not ok:raise ValueError(msg)
 def vehicle(v):
@@ -58,9 +66,14 @@ def monthrun(day, immediate=False, selected=None):
  if immediate:
   start=day;end=day.replace(day=calendar.monthrange(day.year,day.month)[1]);m=str(day)[:7]
  else:
-  if day.day!=calendar.monthrange(day.year,day.month)[1] or now().strftime('%H:%M')<'12:00':return
+  if day.day!=calendar.monthrange(day.year,day.month)[1]:return
   start,end=next_month_bounds(day);m=str(start)[:7]
   if m in db.get('parking_month_runs',{}):return
+  jit=db.get('parking_month_jitter')
+  if not isinstance(jit,dict) or jit.get('month')!=m or not isinstance(jit.get('minute'),int) or not (0<=jit['minute']<=30):
+   jit=dict(month=m,minute=random.randint(0,30))
+   db['parking_month_jitter']=jit;save()
+  if now().strftime('%H:%M')<f"12:{jit['minute']:02d}":return
  for key,rule in db['rules'].items():
   if selected is not None and key not in selected:continue
   if not rule.get('enabled'):continue
@@ -98,7 +111,7 @@ def auto_refresh():
   hours=db.get('refresh_settings',{}).get(key,0)
   m=str(today())[:7]
   if hours and time.time()>=db.get('refresh_due',{}).get(key,float('inf')):
-   db.setdefault('refresh_due',{})[key]=time.time()+hours*3600;save()
+   db.setdefault('refresh_due',{})[key]=next_due(hours);save()
    try:act(dict(action=action,**({'month':m} if key=='parking' else {})))
    except ValueError:pass
    break
@@ -114,9 +127,13 @@ def monthly_bill_tick():
   try:
    monthly.update(client,db,lock,save,clock,halt)
   except Issue as e:
-   with lock:db['monthly_billing']['status']=str(e);save()
+   with lock:
+    db['monthly_billing']['status']=str(e);save()
+   emit_if_unreported('아파트아이 관리비 조회 오류',str(e))
   except Exception:
-   with lock:db['monthly_billing']['status']='서버 응답 확인 실패';save()
+   with lock:
+    db['monthly_billing']['status']='서버 응답 확인 실패';save()
+   emit_if_unreported('아파트아이 관리비 조회 오류','서버 응답 확인 실패')
   finally:gate.release()
  threading.Thread(target=work,daemon=True).start()
 def bill(x):
@@ -188,7 +205,19 @@ class EnergyClient(Client):
      cache=db.setdefault('energy_server_comparisons',{})
      if cache.get(month)!=row:cache[month]=row;save()
   return raw
-client=EnergyClient(root)
+_last_client_alert=[0.0]
+def handle_client_event(kind,title,msg,cool_until=0,pause_auto=False):
+ with lock:
+  if pause_auto:db['provider_paused']=True
+  _last_client_alert[0]=time.monotonic()
+  alert_notice.record(db,kind,title,msg,cooldown_until=cool_until,now_fn=now)
+  save()
+def emit_if_unreported(title,msg):
+ with lock:
+  if time.monotonic()-_last_client_alert[0]>3.0:
+   alert_notice.record(db,'error',title,msg,now_fn=now)
+   save()
+client=EnergyClient(root,on_event=handle_client_event)
 halt=threading.Event()
 def monthid(x):
  m=x.replace('-','')
@@ -298,6 +327,7 @@ def batch(action,rows,parking_month=None):
   if parking_month is not None:
    with lock:db['parking_month_runs'][parking_month].update(status='오류 · 자동 재시도 금지',confirmed=ok,duplicates=skip);save()
   detail=str(exc) if isinstance(exc,Issue) else '통신 또는 응답 형식 확인 필요'
+  emit_if_unreported('아파트아이 주차 예약 오류',f'{detail} (완료 {ok}건)')
   message(f'{detail} · 완료 {ok}건 · 중복 {skip}건'+(' · 마지막 요청은 재전송 전에 공식 앱 확인' if sent else ''))
  finally:
   gate.release()
@@ -319,7 +349,7 @@ def sync(x):
   if a=='token-check':
    message('저장 토큰 유효성 검사 중')
    r=client.check_saved_token()
-   labels={'valid':'유효함','rejected':'서버 인증 거부','accepted':'서버 검사 성공 응답','response':'응답 수신 · 유효성 명시 없음','unknown':'판정 불가','no_token':'저장 토큰 없음','rate_limited':'요청 제한'}
+   labels={'valid':'유효함','rejected':'서버 인증 거부','blocked_403':'접근 거절(403)','accepted':'서버 검사 성공 응답','response':'응답 수신 · 유효성 명시 없음','unknown':'판정 불가','no_token':'저장 토큰 없음','rate_limited':'요청 제한'}
    with lock:
     db['tokenCheck']=dict(r,checked=now().strftime('%Y-%m-%d %H:%M:%S'),label=labels.get(r.get('result'),'판정 불가'));save()
    message('토큰 검사 · '+labels.get(r.get('result'),'판정 불가')+(' (HTTP '+str(r['http'])+')' if 'http' in r else ''));return
@@ -328,10 +358,7 @@ def sync(x):
    results={}
    def fetch(route,expected=None):
     if halt.is_set() or not client.key or time.time()<client.cool:return {'outcome':'stopped'}
-    if results:
-     for _ in range(12):
-      if halt.is_set():return {'outcome':'stopped'}
-      time.sleep(1)
+    if results and halt.wait(random.uniform(12,18)):return {'outcome':'stopped'}
     if halt.is_set() or time.time()<client.cool:return {'outcome':'stopped'}
     diagnostic={}
     try:
@@ -465,7 +492,7 @@ def act(x):
    db['parking_lookup_paused']=paused
    if was_paused and not paused:
     hours=db.get('refresh_settings',{}).get('parking',0)
-    if hours:db.setdefault('refresh_due',{})['parking']=time.time()+hours*3600
+    if hours:db.setdefault('refresh_due',{})['parking']=next_due(hours)
    db['status']='방문주차 독립 조회 중단 · 예약 결과 확인 유지' if paused else '방문주차 조회 재개 · 정기 조회는 설정 시간 후 실행'
    save();return
   if a in ('parking','parking-policy','favorites-refresh'):
@@ -618,7 +645,7 @@ def act(x):
    db['refresh_settings']['parking']=hours
    if old!=hours:
     db.setdefault('refresh_due',{}).pop('parking',None)
-    if hours:db['refresh_due']['parking']=time.time()+hours*3600
+    if hours:db['refresh_due']['parking']=next_due(hours)
    db['status']='방문주차 자동 조회 설정 저장'
   elif a=='monthly-settings':
    check(type(x.get('enabled')) is bool and type(x.get('notify')) is bool)
@@ -700,4 +727,5 @@ if __name__=='__main__':
  threading.Thread(target=timer,daemon=True).start()
  threading.Thread(target=monthly.mqtt_loop,args=(db,lock),daemon=True).start()
  threading.Thread(target=parking_notice.mqtt_loop,args=(db,lock),daemon=True).start()
+ threading.Thread(target=alert_notice.mqtt_loop,args=(db,lock),daemon=True).start()
  ThreadingHTTPServer(('0.0.0.0',8099),HTTP).serve_forever()

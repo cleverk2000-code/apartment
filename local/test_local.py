@@ -7,9 +7,9 @@ with tempfile.TemporaryDirectory() as tmp:
  assert len(s.months())==24
  s.act(dict(v,action="rule"))
  s.today=lambda:dt.date(2027,1,31)
- s.now=lambda:dt.datetime(2027,1,31,12,0,tzinfo=s.tz)
+ s.now=lambda:dt.datetime(2027,1,31,12,31,tzinfo=s.tz)
  s.monthrun(s.today());s.monthrun(s.today())
- assert len(s.db['queue'])==20
+ assert len(s.db['queue'])==20 and 0<=s.db['parking_month_jitter']['minute']<=30
  s.act(dict(v,action="plan",start="2027-02-01",end="2027-02-28"))
  assert len(s.db['queue'])==20
  s.act(dict(action='import',csv='월,총액,수도료\n2027-01,321000,10000'))
@@ -24,11 +24,11 @@ with tempfile.TemporaryDirectory() as tmp:
  assert 'login_data' not in s.state()
  print('ok')
 with tempfile.TemporaryDirectory() as tmp:
- from client import Client,Issue
+ from client import Client,Issue,parse_retry_after
  from unittest.mock import patch
- import json
+ import io,json,time,urllib.error,alert_notice,billing_notice
  c=Client(s.Path(tmp));c.key='test'
- with patch('urllib.request.build_opener') as opener,patch('time.sleep'):
+ with patch('urllib.request.build_opener') as opener,patch('time.sleep') as slp:
   opener.return_value.open.return_value.__enter__.return_value.read.return_value=b'{}'
   c.reserve(dict(v,date='2027-02-02'))
   req=opener.return_value.open.call_args.args[0]
@@ -38,10 +38,85 @@ with tempfile.TemporaryDirectory() as tmp:
   assert hdrs['mbl-token']=='test' and 'content-type' in hdrs
   assert not any(k in hdrs for k in ('adid-idfa','push-token','finger-push-token'))
   c.cancel('test123')
+  # Second call must sleep with 5.5-8.0s jitter
+  assert slp.called and 5.4<=slp.call_args.args[0]<=8.1
   req=opener.return_value.open.call_args.args[0]
   assert req.method=='PUT' and req.full_url.endswith('/reservation/test123')
   hdrs={k.lower():val for k,val in req.header_items()}
   assert 'content-type' not in hdrs and not any(k in hdrs for k in ('adid-idfa','push-token','finger-push-token'))
+ # 401 / 403 / 429 Retry-After / Circuit Breaker / guard.json persistence tests
+ events=[]
+ def mk_err(code,body=b'{}',hdrs=None):
+  return urllib.error.HTTPError('https://api-main.apti.co.kr/x',code,'err',hdrs or {},io.BytesIO(body))
+ with tempfile.TemporaryDirectory() as gtmp:
+  gp=s.Path(gtmp)
+  c2=Client(gp,on_event=lambda *a:events.append(a));c2.key='tok'
+  # 401 drops session, emits auth_401, does not trip 403 or cool
+  with patch('urllib.request.build_opener') as op,patch('time.sleep'):
+   op.return_value.open.side_effect=mk_err(401)
+   try:c2.call('/api/v2/manage/home');assert False
+   except Issue:pass
+  assert c2.key=='' and not c2.blocked_403 and c2.cool==0 and events[-1][0]=='auth_401'
+  # 429 with Retry-After > 1h persists to guard.json
+  assert parse_retry_after('7200')==7200.0
+  assert 55<=parse_retry_after('Sat, 02 Jan 2027 00:01:00 GMT',now_ts=dt.datetime(2027,1,2,0,0,tzinfo=dt.timezone.utc).timestamp())<=65
+  c2.key='tok'
+  with patch('urllib.request.build_opener') as op,patch('time.sleep'):
+   op.return_value.open.side_effect=mk_err(429,hdrs={'Retry-After':'5400'})
+   try:c2.call('/api/v2/manage/home');assert False
+   except Issue:pass
+  assert c2.cool>=time.time()+5390 and events[-1][0]=='rate_limit'
+  # Reloading client from disk preserves cooldown
+  c2_reloaded=Client(gp)
+  assert c2_reloaded.cool>=time.time()+5390 and c2_reloaded.rate_limit_streak==1
+  # 403 sets blocked_403 and pause_auto=True, blocks further calls until login
+  c3=Client(s.Path(gtmp)/'sub403',on_event=lambda *a:events.append(a))
+  (s.Path(gtmp)/'sub403').mkdir(exist_ok=True);c3.key='tok'
+  with patch('urllib.request.build_opener') as op,patch('time.sleep'):
+   op.return_value.open.side_effect=mk_err(403,b'<html>blocked</html>')
+   try:c3.call('/api/v2/manage/home');assert False
+   except Issue:pass
+  assert c3.blocked_403 is True and events[-1][0]=='blocked_403' and events[-1][4] is True
+  try:c3.call('/api/v2/manage/home');assert False
+  except Issue as e:assert '403' in str(e)
+  # Circuit breaker: 3 consecutive 500s -> cooldown + circuit_breaker event; 5 -> pause_auto
+  c4=Client(s.Path(gtmp)/'subcb',on_event=lambda *a:events.append(a))
+  (s.Path(gtmp)/'subcb').mkdir(exist_ok=True);c4.key='tok'
+  with patch('urllib.request.build_opener') as op,patch('time.sleep'):
+   op.return_value.open.side_effect=mk_err(500)
+   for idx in range(3):
+    try:c4.call('/api/v2/manage/home');assert False
+    except Issue:pass
+  assert c4.consecutive_failures==3 and c4.cool>=time.time()+3590 and events[-1][0]=='circuit_breaker' and events[-1][4] is False
+  c4.cool=0
+  with patch('urllib.request.build_opener') as op,patch('time.sleep'):
+   op.return_value.open.side_effect=mk_err(500)
+   for idx in range(2):
+    c4.cool=0
+    try:c4.call('/api/v2/manage/home');assert False
+    except Issue:pass
+  assert c4.consecutive_failures==5 and c4.cool>=time.time()+21590 and events[-1][4] is True
+  # Recovery resets failure counters
+  c4.cool=0
+  with patch('urllib.request.build_opener') as op,patch('time.sleep'):
+   op.return_value.open.return_value.__enter__.return_value.read.return_value=b'{"ok":true}'
+   c4.call('/api/v2/manage/home')
+  assert c4.consecutive_failures==0 and c4.rate_limit_streak==0
+ # Jitter checks: next_due and billing_notice.schedule_due
+ due=s.next_due(6);now_t=time.time()
+ assert now_t+6*3600-1205<=due<=now_t+6*3600+1205
+ bdb={'monthly_billing':{'enabled':True,'processed_month':'2026-11','attempted':''}}
+ billing_notice.schedule_due(bdb,dt.datetime(2027,1,20,11,0,tzinfo=s.tz))
+ jm=bdb['monthly_billing']['jitter_minute'];assert 5<=jm<=55
+ assert billing_notice.schedule_due(bdb,dt.datetime(2027,1,20,11,jm-1,tzinfo=s.tz)) is False
+ assert billing_notice.schedule_due(bdb,dt.datetime(2027,1,20,11,jm,tzinfo=s.tz)) is True
+ # Alert deduplication test
+ adb={}
+ t0=dt.datetime(2027,1,2,12,0,0,tzinfo=s.tz)
+ a1=alert_notice.record(adb,'error','오류','메시지1',now_fn=lambda:t0)
+ a2=alert_notice.record(adb,'error','오류','메시지2',now_fn=lambda:t0+dt.timedelta(minutes=3))
+ a3=alert_notice.record(adb,'rate_limit','제한','1시간',cooldown_until=t0.timestamp()+3600,now_fn=lambda:t0+dt.timedelta(minutes=3))
+ assert a1 is not None and a2 is None and a3 is not None and a3['id']>a1['id'] and a3['cooldown_until']
  s.root=s.Path(tmp);s.path=s.root/'state.json';s.db=s.initial();s.db['provider_paused']=False
  s.today=lambda:dt.date(2027,2,1)
  class Fake:
